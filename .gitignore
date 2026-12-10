@@ -1,0 +1,6 @@
+# 설치 시 내려받는 엔진, 모델, 생성 결과물
+ComfyUI_windows_portable/
+downloads/
+extracting/
+
+__pycache__/

@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>나만의 AI 스튜디오</title>
+<style>
+:root { color-scheme: dark; --bg:#141517; --panel:#1d1f22; --line:#3a3d43; --text:#ececec; --dim:#a0a4ab; --accent:#f2b441; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 "Malgun Gothic", system-ui, sans-serif; }
+header { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:14px 20px; border-bottom:1px solid var(--line); }
+h1 { font-size:18px; margin:0; }
+#health { color:var(--dim); font-size:13px; }
+main { display:grid; grid-template-columns:360px 1fr; gap:20px; padding:20px; }
+@media (max-width:820px) { main { grid-template-columns:1fr; } }
+form { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; display:grid; gap:14px; align-self:start; }
+label { display:grid; gap:5px; color:var(--dim); font-size:13px; }
+textarea, select, input { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:9px; font:inherit; }
+textarea { min-height:130px; resize:vertical; }
+button { font:inherit; border:1px solid var(--line); border-radius:7px; padding:9px 12px; background:transparent; color:var(--text); cursor:pointer; }
+button:disabled { opacity:.5; cursor:default; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#1b1503; font-weight:700; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.tabs button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+.group { display:grid; gap:14px; }
+#source { display:flex; gap:10px; align-items:center; }
+#source img { width:64px; height:64px; object-fit:cover; border-radius:6px; }
+#message { min-height:22px; font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere; }
+#message.error { color:#ff8f80; }
+#gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:14px; align-content:start; }
+figure { margin:0; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+figure img, figure video { display:block; width:100%; height:270px; object-fit:contain; background:#000; }
+figcaption { display:flex; gap:8px; padding:8px; }
+figcaption a { color:var(--text); padding:9px 4px; }
+#empty { color:var(--dim); }
+</style>
+</head>
+<body>
+<header><h1>나만의 AI 스튜디오</h1><span id="health">AI 엔진 확인 중…</span></header>
+<main>
+<form id="form">
+  <div class="row tabs">
+    <button type="button" data-kind="image" aria-pressed="true">사진</button>
+    <button type="button" data-kind="video" aria-pressed="false">영상</button>
+  </div>
+  <label>프롬프트
+    <textarea id="prompt" required placeholder="예: 비 오는 날 동네 편의점 앞 파라솔 아래에서 컵라면을 먹는 30대 남성, 젖은 우산이 옆에 놓여 있다"></textarea>
+  </label>
+  <label>스타일
+    <select id="style">
+      <option value="daily">일상 (폰으로 찍은 느낌)</option>
+      <option value="none">없음 (프롬프트 그대로)</option>
+    </select>
+  </label>
+  <div class="group" data-group="image">
+    <div class="row">
+      <label>비율
+        <select id="ratio"><option>3:4</option><option>9:16</option><option>1:1</option><option>4:3</option><option>16:9</option></select>
+      </label>
+      <label>장수
+        <select id="count"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+      </label>
+    </div>
+  </div>
+  <div class="group" data-group="video" hidden>
+    <div id="source" hidden><img alt="시작 사진"><span>이 사진에서 시작</span><button type="button" id="clearSource">해제</button></div>
+    <div class="row">
+      <label>방향
+        <select id="orientation"><option value="portrait">세로</option><option value="landscape">가로</option></select>
+      </label>
+      <label>길이
+        <select id="seconds"><option value="2">2초</option><option value="3" selected>3초</option><option value="5">5초</option></select>
+      </label>
+    </div>
+    <label>화질
+      <select id="quality"><option value="fast">빠름 (480p, 움직임 확인용)</option><option value="high">고화질 (720p급, 오래 걸림)</option></select>
+    </label>
+  </div>
+  <label>시드 (비우면 무작위)<input id="seed" inputmode="numeric" pattern="[0-9]*"></label>
+  <button class="primary" id="submit">만들기</button>
+  <button type="button" id="cancel" hidden>모두 취소</button>
+  <div id="message" role="status"></div>
+</form>
+<section id="gallery" aria-label="결과"></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let kind = 'image';
+let source = null;
+
+/**
+ * 서버 API를 호출한다.
+ * @param {string} path 요청 경로
+ * @param {object} [body] 있으면 POST로 전송할 본문
+ * @returns {Promise<object>} 응답 JSON
+ */
+async function api(path, body) {
+  const options = body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  let response;
+  try { response = await fetch(path, options); }
+  catch { throw new Error('서버에 연결할 수 없습니다. start.bat 창이 켜져 있는지 확인해 주세요.'); }
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || '요청에 실패했습니다.');
+  return data;
+}
+
+/**
+ * 안내 문구를 표시한다.
+ * @param {string} text 표시할 문구
+ * @param {boolean} [isError] 오류 여부
+ * @returns {void}
+ */
+function say(text, isError = false) {
+  $('message').textContent = text;
+  $('message').classList.toggle('error', isError);
+}
+
+/**
+ * 사진/영상 탭을 전환한다.
+ * @param {'image'|'video'} next 선택할 종류
+ * @returns {void}
+ */
+function setKind(next) {
+  kind = next;
+  document.querySelectorAll('[data-kind]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.kind === kind));
+  document.querySelectorAll('[data-group]').forEach((g) => { g.hidden = g.dataset.group !== kind; });
+}
+
+/**
+ * 영상의 시작 사진을 지정하거나 해제한다.
+ * @param {HTMLImageElement|null} img 갤러리 이미지
+ * @returns {void}
+ */
+function setSource(img) {
+  source = img ? img.dataset.name : null;
+  $('source').hidden = !img;
+  if (!img) return;
+  $('source').querySelector('img').src = img.src;
+  $('orientation').value = img.naturalWidth > img.naturalHeight ? 'landscape' : 'portrait';
+  setKind('video');
+  if (!$('submit').disabled) say('사진 속 인물이나 사물이 어떻게 움직일지 프롬프트에 적어 주세요.');
+  $('prompt').focus();
+}
+
+/**
+ * 갤러리를 다시 그린다.
+ * @returns {Promise<void>}
+ */
+async function loadGallery() {
+  const { files } = await api('/api/gallery');
+  $('gallery').replaceChildren(...files.map((name) => {
+    const isVideo = name.endsWith('.mp4');
+    const url = '/media/' + encodeURIComponent(name);
+    const figure = document.createElement('figure');
+    const media = document.createElement(isVideo ? 'video' : 'img');
+    if (isVideo) { media.controls = true; media.loop = true; media.preload = 'metadata'; }
+    else { media.alt = name; media.loading = 'lazy'; }
+    media.src = url;
+    media.dataset.name = name;
+    const caption = document.createElement('figcaption');
+    if (!isVideo) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = '영상으로 만들기';
+      button.onclick = () => setSource(media);
+      caption.append(button);
+    }
+    const link = document.createElement('a');
+    link.href = url; link.download = name; link.textContent = '저장';
+    caption.append(link);
+    figure.append(media, caption);
+    return figure;
+  }));
+  if (!files.length) {
+    const empty = document.createElement('p');
+    empty.id = 'empty';
+    empty.textContent = '아직 결과가 없습니다. 첫 사진을 만들어 보세요.';
+    $('gallery').append(empty);
+  }
+}
+
+/**
+ * 작업이 끝날 때까지 상태를 확인한다.
+ * @param {{id: string, seed: number}} job 작업 정보
+ * @param {string} label 진행 표시 앞부분
+ * @returns {Promise<boolean>} 완료되면 true, 취소되면 false
+ */
+async function waitFor(job, label) {
+  const started = Date.now();
+  for (;;) {
+    const status = await api('/api/status?id=' + encodeURIComponent(job.id));
+    if (status.state === 'done') return true;
+    if (status.state === 'cancelled') return false;
+    if (status.state === 'error') throw new Error(status.message);
+    const seconds = Math.round((Date.now() - started) / 1000);
+    say(`${label}${status.state === 'running' ? '생성 중' : '대기 중'}… ${seconds}초`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
+
+/**
+ * 폼 내용으로 생성을 요청하고 결과를 기다린다.
+ * @param {SubmitEvent} event 폼 제출 이벤트
+ * @returns {Promise<void>}
+ */
+async function submit(event) {
+  event.preventDefault();
+  $('submit').disabled = true;
+  $('cancel').hidden = false;
+  say('요청하는 중…');
+  try {
+    const { jobs } = await api('/api/generate', {
+      kind, source: kind === 'video' ? source : null,
+      prompt: $('prompt').value, style: $('style').value, seed: $('seed').value,
+      ratio: $('ratio').value, count: $('count').value,
+      orientation: $('orientation').value, seconds: $('seconds').value, quality: $('quality').value,
+    });
+    const seeds = [];
+    for (const [index, job] of jobs.entries()) {
+      if (await waitFor(job, jobs.length > 1 ? `${index + 1}/${jobs.length} ` : '')) {
+        seeds.push(job.seed);
+        await loadGallery();
+      }
+    }
+    say(seeds.length ? `완료했습니다. 시드: ${seeds.join(', ')}` : '취소했습니다.');
+  } catch (error) {
+    say(error.message, true);
+  } finally {
+    $('submit').disabled = false;
+    $('cancel').hidden = true;
+  }
+}
+
+/**
+ * AI 엔진 준비 상태를 표시하고, 준비될 때까지 반복 확인한다.
+ * @returns {Promise<void>}
+ */
+async function checkHealth() {
+  const health = await api('/api/health').catch(() => ({ ready: false }));
+  $('health').textContent = health.ready ? `준비됨 · ${health.device}` : 'AI 엔진 시작 중…';
+  if (!health.ready) setTimeout(checkHealth, 2000);
+}
+
+document.querySelectorAll('[data-kind]').forEach((b) => { b.onclick = () => setKind(b.dataset.kind); });
+$('clearSource').onclick = () => setSource(null);
+$('cancel').onclick = () => api('/api/cancel', {}).catch((error) => say(error.message, true));
+$('form').onsubmit = submit;
+checkHealth();
+loadGallery().catch((error) => say(error.message, true));
+</script>
+</body>
+</html>
