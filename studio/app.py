@@ -61,26 +61,26 @@ DAILY_IMAGE = (
     "unposed candid moment, realistic skin texture with pores and small imperfections, "
     "true-to-life colors, deep focus, slightly imperfect framing, ordinary lived-in surroundings."
 )
-# "아름다운 인물" 스타일: 성별, 나이, 국적은 프롬프트를 따르도록 정하지 않는다.
+# "아름다운 인물" 스타일: 요즘 한국 연예인, 인플루언서 같은 인상. 성별과 나이는 프롬프트를 따른다.
 BEAUTY_IMAGE = (
-    "The person is a fictional adult with breathtaking natural beauty that is immediately noticeable, elegant, "
-    "charming and sophisticated. Beautifully balanced, harmonious facial proportions and natural symmetry, "
-    "expressive almond-shaped eyes with a captivating gaze and clear catchlights, a refined and delicate nose "
-    "bridge, naturally full and beautifully shaped lips, a graceful jawline, softly defined cheekbones. Clear, "
-    "luminous skin with a healthy complexion, subtle natural blush and delicate realistic texture. Professionally "
-    "styled hair with soft natural volume, tasteful grooming that enhances the face without looking excessive. "
-    "Natural relaxed expression, effortlessly photogenic. Soft flattering daylight on the face, crisp focus on the "
-    "eyes, gently blurred background, natural color grading, realistic camera lens characteristics, premium "
-    "editorial photography quality. It looks like a genuine photograph of an exceptionally beautiful person, not a "
-    "digital illustration, not CGI, and not an artificial-looking AI face."
+    "The person is a fictional Korean adult with the fresh, polished good looks of a present-day South Korean "
+    "celebrity or social media influencer, strikingly attractive at first glance. Distinctly Korean facial features: "
+    "large, bright, round eyes with natural double eyelids, softly defined under-eye contours and clear sparkling "
+    "catchlights, soft straight eyebrows, a slim straight nose with a refined tip, naturally full lips with a healthy "
+    "tint, a small face with a smooth, slender jawline. Clear, dewy, luminous skin with an even complexion and "
+    "delicate realistic texture. Contemporary Seoul styling: light natural K-beauty grooming and modern, softly voluminous "
+    "Korean hairstyling. Warm, relaxed, charming expression, effortlessly photogenic. Soft flattering daylight on the "
+    "face, crisp focus on the eyes, gently blurred background, clean natural colors. It looks like a genuine "
+    "photograph of a real person, not a digital illustration, not CGI, and not an artificial-looking AI face."
 )
 DAILY_VIDEO = (
     "Ordinary handheld smartphone video of everyday life. Natural available light, "
     "slight hand shake, realistic natural movement, true-to-life colors, deep focus."
 )
 BEAUTY_VIDEO = (
-    "The person is an exceptionally beautiful fictional adult with harmonious facial features, expressive eyes, "
-    "clear luminous skin and softly styled hair. Soft flattering daylight, natural colors, relaxed expression, "
+    "The person is a strikingly attractive fictional Korean adult with the polished look of a present-day South Korean "
+    "celebrity, large bright round eyes with natural double eyelids, a slender jawline, clear dewy skin and modern "
+    "softly voluminous Korean hairstyling. Soft flattering daylight, natural colors, relaxed expression, "
     "smooth natural movement, stable framing, looks like genuine video footage."
 )
 # 스타일별로 프롬프트 뒤에 붙이는 (사진용, 영상용) 문장
