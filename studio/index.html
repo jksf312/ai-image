@@ -35,11 +35,35 @@ figure img, figure video { display:block; width:100%; height:270px; object-fit:c
 figcaption { display:flex; gap:8px; padding:8px; }
 figcaption a { color:var(--text); padding:9px 4px; }
 #empty { color:var(--dim); }
+#history summary { cursor:pointer; color:var(--dim); }
+#historyList { display:grid; gap:10px; max-height:420px; overflow-y:auto; margin:10px 0; }
+.past { border:1px solid var(--line); border-radius:8px; padding:10px; font-size:13px; }
+.past p { margin:0 0 6px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:80px; overflow-y:auto; }
+.past small { display:block; color:var(--dim); margin-bottom:8px; }
+.past button, #historyClear { font-size:13px; padding:5px 10px; margin-right:6px; }
+nav { display:flex; gap:8px; margin-right:auto; }
+nav button[aria-selected="true"] { border-color:var(--accent); color:var(--accent); }
+#chatPanel { display:block; max-width:820px; margin:0 auto; }
+#log { display:grid; gap:12px; margin-bottom:16px; }
+#log .turn { max-width:88%; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--panel); }
+#log .turn.user { justify-self:end; border-color:var(--accent); }
+#log .turn p { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+#log .turn button { margin-top:10px; font-size:13px; padding:5px 10px; }
+#chatText { min-height:80px; }
+.actions { display:flex; gap:10px; }
+#chatMessage { min-height:22px; font-size:14px; color:var(--dim); overflow-wrap:anywhere; }
+#chatMessage.error { color:#ff8f80; }
 </style>
 </head>
 <body>
-<header><h1>나만의 AI 스튜디오</h1><span id="health">AI 엔진 확인 중…</span></header>
-<main>
+<header><h1>나만의 AI 스튜디오</h1>
+<nav role="tablist">
+  <button type="button" role="tab" id="photoTab" aria-controls="photoPanel" aria-selected="true">사진·영상</button>
+  <button type="button" role="tab" id="chatTab" aria-controls="chatPanel" aria-selected="false">대화</button>
+</nav>
+
+<span id="health">AI 엔진 확인 중…</span></header>
+<main id="photoPanel" role="tabpanel" aria-labelledby="photoTab">
 <form id="form">
   <div class="row tabs">
     <button type="button" data-kind="image" aria-pressed="true">사진</button>
@@ -48,9 +72,11 @@ figcaption a { color:var(--text); padding:9px 4px; }
   <label>프롬프트
     <textarea id="prompt" required placeholder="예: 비 오는 날 동네 편의점 앞 파라솔 아래에서 컵라면을 먹는 30대 남성, 젖은 우산이 옆에 놓여 있다"></textarea>
   </label>
+  <button type="button" id="polish">프롬프트 다듬기</button>
   <label>스타일
     <select id="style">
       <option value="daily">일상 (폰으로 찍은 느낌)</option>
+      <option value="beauty">아름다운 인물 (얼굴과 피부를 더 예쁘게)</option>
       <option value="none">없음 (프롬프트 그대로)</option>
     </select>
   </label>
@@ -82,8 +108,27 @@ figcaption a { color:var(--text); padding:9px 4px; }
   <button class="primary" id="submit">만들기</button>
   <button type="button" id="cancel" hidden>모두 취소</button>
   <div id="message" role="status"></div>
+  <details id="history">
+    <summary>이전 프롬프트</summary>
+    <div id="historyList"></div>
+    <button type="button" id="historyClear" hidden>기록 모두 지우기</button>
+  </details>
 </form>
 <section id="gallery" aria-label="결과"></section>
+</main>
+<main id="chatPanel" role="tabpanel" aria-labelledby="chatTab" hidden>
+<div id="log" aria-live="polite"></div>
+<form id="chatForm">
+  <label>메시지 (Enter로 보내기, Shift+Enter로 줄바꿈)
+    <textarea id="chatText" required></textarea>
+  </label>
+  <div class="actions">
+    <button class="primary" id="chatSend">보내기</button>
+    <button type="button" id="chatStop" hidden>중지</button>
+    <button type="button" id="chatClear">새 대화</button>
+  </div>
+  <div id="chatMessage" role="status"></div>
+</form>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -217,6 +262,7 @@ async function submit(event) {
       ratio: $('ratio').value, count: $('count').value,
       orientation: $('orientation').value, seconds: $('seconds').value, quality: $('quality').value,
     });
+    if ($('history').open) loadHistory().catch((error) => say(error.message, true));
     const seeds = [];
     for (const [index, job] of jobs.entries()) {
       if (await waitFor(job, jobs.length > 1 ? `${index + 1}/${jobs.length} ` : '')) {
@@ -240,13 +286,273 @@ async function submit(event) {
 async function checkHealth() {
   const health = await api('/api/health').catch(() => ({ ready: false }));
   $('health').textContent = health.ready ? `준비됨 · ${health.device}` : 'AI 엔진 시작 중…';
-  if (!health.ready) setTimeout(checkHealth, 2000);
+  if (!health.ready) {
+    setTimeout(checkHealth, 2000);
+  } else if (!health.chat) {
+    $('polish').disabled = $('chatSend').disabled = true;
+    sayChat('대화 모델이 없습니다. install.bat을 다시 실행해 주세요.', true);
+  }
 }
 
+/**
+ * 선택 항목에 보이는 이름을 찾는다.
+ * @param {string} id 선택 요소의 id
+ * @param {string} value 저장된 값
+ * @returns {string} 화면에 보이는 이름. 없으면 저장된 값
+ */
+function optionName(id, value) {
+  const option = [...$(id).options].find((item) => item.value === value);
+  return option ? option.textContent.split(' (')[0] : value;
+}
+
+/**
+ * 이전 프롬프트와 설정을 입력칸에 다시 채운다. 새로운 결과가 나오도록 시드는 비운다.
+ * @param {object} entry 프롬프트 기록
+ * @returns {void}
+ */
+function reusePrompt(entry) {
+  if (entry.kind) setKind(entry.kind);
+  $('prompt').value = entry.prompt;
+  for (const id of ['style', 'ratio', 'count', 'quality', 'orientation', 'seconds']) {
+    if ([...$(id).options].some((item) => item.value === entry[id])) $(id).value = entry[id];
+  }
+  $('seed').value = '';
+  $('prompt').focus();
+}
+
+/**
+ * 프롬프트 기록을 다시 그린다.
+ * @returns {Promise<void>}
+ */
+async function loadHistory() {
+  const { prompts } = await api('/api/prompts');
+  $('historyClear').hidden = !prompts.length;
+  $('historyList').replaceChildren(...prompts.map((entry) => {
+    const item = document.createElement('div');
+    item.className = 'past';
+    const text = document.createElement('p');
+    text.textContent = entry.prompt;
+    const meta = document.createElement('small');
+    meta.textContent = [new Date(entry.time * 1000).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' }),
+      entry.kind === 'video' ? '영상' : '사진', optionName('style', entry.style), `시드 ${entry.seed}`].join(' · ');
+    const reuse = document.createElement('button');
+    reuse.type = 'button'; reuse.textContent = '다시 쓰기';
+    reuse.onclick = () => reusePrompt(entry);
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.textContent = '삭제';
+    remove.onclick = () => api('/api/prompts/delete', { id: entry.id }).then(loadHistory)
+      .catch((error) => say(error.message, true));
+    item.append(text, meta, reuse, remove);
+    return item;
+  }));
+  if (!prompts.length) $('historyList').textContent = '아직 기록이 없습니다.';
+}
+
+/**
+ * 확인을 받은 뒤 프롬프트 기록을 모두 지운다.
+ * @returns {Promise<void>}
+ */
+async function clearHistory() {
+  if (!confirm('프롬프트 기록을 모두 지울까요? 만든 결과물은 지워지지 않습니다.')) return;
+  await api('/api/prompts/clear', {});
+  await loadHistory();
+}
+
+/** 지금까지의 대화. 새로고침하면 사라진다. */
+let turns = [];
+/** 서버는 한 번에 한 답변만 만들 수 있다. */
+let answering = false;
+/** 프롬프트를 다듬는 중이면 true. 사용자가 중지하면 false로 바뀐다. */
+let polishing = false;
+
+/**
+ * 대화 탭의 안내 문구를 표시한다.
+ * @param {string} text 표시할 문구
+ * @param {boolean} [isError] 오류 여부
+ * @returns {void}
+ */
+function sayChat(text, isError = false) {
+  $('chatMessage').textContent = text;
+  $('chatMessage').classList.toggle('error', isError);
+}
+
+/**
+ * 사진·영상 탭과 대화 탭을 전환한다.
+ * @param {'photo'|'chat'} name 보여줄 탭
+ * @returns {void}
+ */
+function showTab(name) {
+  for (const tab of ['photo', 'chat']) {
+    $(tab + 'Panel').hidden = tab !== name;
+    $(tab + 'Tab').setAttribute('aria-selected', String(tab === name));
+  }
+}
+
+/**
+ * 답변을 요청하고 글자가 도착할 때마다 알려 준다.
+ * @param {Array<{role: string, content: string}>} messages 보낼 대화
+ * @param {'chat'|'prompt'|'video'} mode 일반 대화, 사진 또는 영상 프롬프트 다듬기
+ * @param {(text: string) => void} onText 지금까지의 전체 답변을 받는 함수
+ * @param {(text: string) => void} onState 진행 문구를 받는 함수
+ * @returns {Promise<{text: string, cut: boolean}>} 전체 답변과 길이 제한으로 잘렸는지 여부
+ */
+async function ask(messages, mode, onText, onState) {
+  let response;
+  try {
+    response = await fetch('/api/chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages, mode }),
+    });
+  } catch { throw new Error('서버에 연결할 수 없습니다. start.bat 창이 켜져 있는지 확인해 주세요.'); }
+  if (!response.ok) throw new Error((await response.json()).error || '요청에 실패했습니다.');
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '', text = '', cut = false, done = false;
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    const lines = (buffer + chunk.value).split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      const data = JSON.parse(line);
+      if (data.error) throw new Error(data.error);
+      if (data.state) onState(data.state === 'loading' ? '대화 모델 준비 중…' : '생각하는 중…');
+      if (data.text) { text += data.text; onState('답변하는 중…'); onText(text); }
+      if (data.cut) cut = true;
+      if (data.done) done = true;
+    }
+  }
+  if (!done) throw new Error('답변이 중간에 끊어졌습니다. start.bat 창의 내용을 확인해 주세요.');
+  return { text, cut };
+}
+
+/**
+ * 대화 말풍선을 추가한다.
+ * @param {'user'|'assistant'} role 말한 쪽
+ * @param {string} text 내용
+ * @returns {{turn: HTMLElement, body: HTMLElement}} 말풍선과 글자 영역
+ */
+function addTurn(role, text) {
+  const turn = document.createElement('div');
+  turn.className = 'turn ' + role;
+  const body = document.createElement('p');
+  body.textContent = text;
+  turn.append(body);
+  $('log').append(turn);
+  turn.scrollIntoView({ block: 'nearest' });
+  return { turn, body };
+}
+
+/**
+ * 답변을 만드는 동안 관련 버튼 상태를 바꾼다.
+ * @param {boolean} busy 답변을 만드는 중인지 여부
+ * @returns {void}
+ */
+function setAnswering(busy) {
+  answering = busy;
+  $('chatSend').disabled = $('chatClear').disabled = $('polish').disabled = busy;
+  $('chatStop').hidden = !busy;
+}
+
+/**
+ * 대화 메시지를 보내고 답변을 표시한다.
+ * @param {SubmitEvent} event 폼 제출 이벤트
+ * @returns {Promise<void>}
+ */
+async function sendChat(event) {
+  event.preventDefault();
+  const question = $('chatText').value.trim();
+  if (!question || answering) return;
+  setAnswering(true);
+  sayChat('요청하는 중…');
+  const asked = addTurn('user', question);
+  $('chatText').value = '';
+  let answer;
+  try {
+    // 오래된 대화는 서버에서도 잘라 내므로 최근 것만 보낸다.
+    const messages = [...turns.slice(-12), { role: 'user', content: question }];
+    const { text, cut } = await ask(messages, 'chat', (partial) => {
+      answer ??= addTurn('assistant', '');
+      answer.body.textContent = partial;
+      answer.turn.scrollIntoView({ block: 'nearest' });
+    }, sayChat);
+    if (text) {
+      turns.push({ role: 'user', content: question }, { role: 'assistant', content: text });
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = '프롬프트로 보내기';
+      button.onclick = () => { $('prompt').value = text.trim(); showTab('photo'); };
+      answer.turn.append(button);
+      sayChat(cut ? '답변이 길어 중간에 잘렸습니다. "계속"이라고 보내면 이어집니다.' : '');
+    } else {
+      asked.turn.remove();
+      $('chatText').value = question;
+      sayChat('중지했습니다.');
+    }
+  } catch (error) {
+    // 실패한 질문은 기록에 남기지 않고 입력칸으로 되돌린다.
+    asked.turn.remove();
+    answer?.turn.remove();
+    $('chatText').value = question;
+    sayChat(error.message, true);
+  } finally {
+    setAnswering(false);
+  }
+}
+
+/**
+ * 프롬프트 칸의 내용을 자세한 프롬프트로 바꾼다. 다듬는 중에 다시 누르면 중지한다. 실패하거나 중지하면 원래 내용으로 되돌린다.
+ * @returns {Promise<void>}
+ */
+async function polish() {
+  if (polishing) {
+    polishing = false;
+    api('/api/chat/stop', {}).catch((error) => say(error.message, true));
+    return;
+  }
+  const original = $('prompt').value.trim();
+  if (!original) { say('다듬을 내용을 먼저 입력해 주세요.', true); return; }
+  if (answering) return;
+  setAnswering(true);
+  polishing = true;
+  $('polish').disabled = false;
+  $('polish').textContent = '다듬기 중지';
+  $('submit').disabled = $('prompt').readOnly = true;
+  let finished = false;
+  try {
+    const { text } = await ask([{ role: 'user', content: original }], kind === 'video' ? 'video' : 'prompt',
+      (partial) => { $('prompt').value = partial; }, say);
+    finished = polishing && Boolean(text.trim());
+    if (finished) $('prompt').value = text.trim();
+    say(finished ? '프롬프트를 다듬었습니다. 고친 뒤 "만들기"를 누르세요.' : '중지했습니다.');
+  } catch (error) {
+    say(error.message, true);
+  } finally {
+    if (!finished) $('prompt').value = original;
+    polishing = false;
+    $('polish').textContent = '프롬프트 다듬기';
+    $('submit').disabled = $('prompt').readOnly = false;
+    setAnswering(false);
+  }
+}
+
+$('photoTab').onclick = () => showTab('photo');
+$('chatTab').onclick = () => { showTab('chat'); $('chatText').focus(); };
+$('polish').onclick = polish;
+$('chatForm').onsubmit = sendChat;
+$('chatStop').onclick = () => api('/api/chat/stop', {}).catch((error) => sayChat(error.message, true));
+$('chatClear').onclick = () => { turns = []; $('log').replaceChildren(); sayChat(''); };
+$('chatText').onkeydown = (event) => {
+  // 한글 조합 중의 Enter는 글자 확정이므로 보내지 않는다.
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $('chatForm').requestSubmit();
+  }
+};
 document.querySelectorAll('[data-kind]').forEach((b) => { b.onclick = () => setKind(b.dataset.kind); });
 $('clearSource').onclick = () => setSource(null);
 $('cancel').onclick = () => api('/api/cancel', {}).catch((error) => say(error.message, true));
 $('form').onsubmit = submit;
+$('history').ontoggle = () => { if ($('history').open) loadHistory().catch((error) => say(error.message, true)); };
+$('historyClear').onclick = () => clearHistory().catch((error) => say(error.message, true));
 checkHealth();
 loadGallery().catch((error) => say(error.message, true));
 </script>

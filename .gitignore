@@ -1,6 +1,11 @@
 # 설치 시 내려받는 엔진, 모델, 생성 결과물
 ComfyUI_windows_portable/
 downloads/
+engine_chat/
+models/
+chat.log
+prompts.jsonl
+prompts.tmp
 extracting/
 
 __pycache__/

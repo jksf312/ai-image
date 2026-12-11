@@ -1,6 +1,6 @@
 """나만의 AI 스튜디오 서버.
 
-ComfyUI를 자식 프로세스로 실행하고, 한국어 웹 화면과 생성 API를 제공한다.
+ComfyUI(사진, 영상)와 llama.cpp(대화)를 자식 프로세스로 실행하고, 한국어 웹 화면과 API를 제공한다.
 표준 라이브러리만 사용하며 이 PC(127.0.0.1)에서만 접속할 수 있다.
 """
 import argparse
@@ -20,16 +20,22 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# 포터블 파이썬은 스크립트 폴더를 자동으로 찾지 않으므로 직접 추가한다.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import chat
+import history
+
 ROOT = Path(__file__).resolve().parent.parent
 PORTABLE = ROOT / "ComfyUI_windows_portable"
 STUDIO_PORT = 8189
 COMFY_PORT = 8188
 COMFY_URL = f"http://127.0.0.1:{COMFY_PORT}"
 OUTPUT_SUBDIR = "studio"
-MAX_BODY = 64 * 1024
+MAX_BODY = 256 * 1024
 MAX_SEED = 2**48
 MEDIA_NAME = re.compile(r"^[\w\-]+\.(png|mp4)$", re.ASCII)
 
+# Qwen-Image-2.1은 가로와 세로가 32의 배수여야 한다.
 IMAGE_SIZES = {
     "3:4": (896, 1152),
     "9:16": (768, 1344),
@@ -37,6 +43,8 @@ IMAGE_SIZES = {
     "4:3": (1152, 896),
     "16:9": (1344, 768),
 }
+# Qwen-Image-2.1 Turbo 공식 템플릿의 8단계 시그마
+IMAGE_SIGMAS = "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
 VIDEO_SIZES = {
     ("fast", "landscape"): (832, 480),
     ("fast", "portrait"): (480, 832),
@@ -53,10 +61,34 @@ DAILY_IMAGE = (
     "unposed candid moment, realistic skin texture with pores and small imperfections, "
     "true-to-life colors, deep focus, slightly imperfect framing, ordinary lived-in surroundings."
 )
+# "아름다운 인물" 스타일: 성별, 나이, 국적은 프롬프트를 따르도록 정하지 않는다.
+BEAUTY_IMAGE = (
+    "The person is a fictional adult with breathtaking natural beauty that is immediately noticeable, elegant, "
+    "charming and sophisticated. Beautifully balanced, harmonious facial proportions and natural symmetry, "
+    "expressive almond-shaped eyes with a captivating gaze and clear catchlights, a refined and delicate nose "
+    "bridge, naturally full and beautifully shaped lips, a graceful jawline, softly defined cheekbones. Clear, "
+    "luminous skin with a healthy complexion, subtle natural blush and delicate realistic texture. Professionally "
+    "styled hair with soft natural volume, tasteful grooming that enhances the face without looking excessive. "
+    "Natural relaxed expression, effortlessly photogenic. Soft flattering daylight on the face, crisp focus on the "
+    "eyes, gently blurred background, natural color grading, realistic camera lens characteristics, premium "
+    "editorial photography quality. It looks like a genuine photograph of an exceptionally beautiful person, not a "
+    "digital illustration, not CGI, and not an artificial-looking AI face."
+)
 DAILY_VIDEO = (
     "Ordinary handheld smartphone video of everyday life. Natural available light, "
     "slight hand shake, realistic natural movement, true-to-life colors, deep focus."
 )
+BEAUTY_VIDEO = (
+    "The person is an exceptionally beautiful fictional adult with harmonious facial features, expressive eyes, "
+    "clear luminous skin and softly styled hair. Soft flattering daylight, natural colors, relaxed expression, "
+    "smooth natural movement, stable framing, looks like genuine video footage."
+)
+# 스타일별로 프롬프트 뒤에 붙이는 (사진용, 영상용) 문장
+STYLES = {
+    "none": ("", ""),
+    "daily": (DAILY_IMAGE, DAILY_VIDEO),
+    "beauty": (BEAUTY_IMAGE, BEAUTY_VIDEO),
+}
 # Wan 공식 템플릿의 품질용 네거티브 프롬프트
 VIDEO_NEGATIVE = (
     "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，"
@@ -64,6 +96,9 @@ VIDEO_NEGATIVE = (
     "形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
 )
 DAILY_NEGATIVE = "cinematic lighting, film color grading, bokeh, 3D render, CGI, cartoon, plastic skin"
+
+# 프롬프트 기록에 남기는 요청 항목
+HISTORY_KEYS = ("kind", "prompt", "style", "ratio", "count", "orientation", "seconds", "quality")
 
 
 class UserError(Exception):
@@ -76,20 +111,21 @@ def node(class_type, **inputs):
 
 
 def build_image_workflow(prompt, size, seed):
-    """Z-Image Turbo 사진 생성 워크플로를 만든다."""
+    """Qwen-Image-2.1 Turbo 사진 생성 워크플로를 만든다."""
     width, height = size
     return {
-        "unet": node("UNETLoader", unet_name="z_image_turbo_int8_convrot.safetensors", weight_dtype="default"),
-        "clip": node("CLIPLoader", clip_name="qwen_3_4b_fp8_mixed.safetensors", type="lumina2", device="default"),
-        "vae": node("VAELoader", vae_name="ae.safetensors"),
-        "shift": node("ModelSamplingAuraFlow", model=["unet", 0], shift=3.0),
-        "pos": node("CLIPTextEncode", clip=["clip", 0], text=prompt),
-        "neg": node("ConditioningZeroOut", conditioning=["pos", 0]),
-        "latent": node("EmptySD3LatentImage", width=width, height=height, batch_size=1),
+        "unet": node("UNETLoader", unet_name="qwen_image_2.1_turbo_int8_convrot.safetensors", weight_dtype="default"),
+        "clip": node("CLIPLoader", clip_name="qwen3vl_8b_int8_convrot.safetensors", type="qwen_image", device="default"),
+        "vae": node("VAELoader", vae_name="qwen_image_2.1_vae_bf16.safetensors"),
+        "text": node("TextEncodeQwenImage21", clip=["clip", 0], prompt=prompt, negative_prompt="", resolution=1024),
+        "latent": node("EmptyLatentImage", width=width, height=height, batch_size=1),
+        "noise": node("RandomNoise", noise_seed=seed),
+        "guider": node("CFGGuider", model=["unet", 0], positive=["text", 0], negative=["text", 1], cfg=1.0),
+        "sampler": node("KSamplerSelect", sampler_name="euler"),
+        "sigmas": node("ManualSigmas", sigmas=IMAGE_SIGMAS),
         "sample": node(
-            "KSampler", model=["shift", 0], positive=["pos", 0], negative=["neg", 0],
-            latent_image=["latent", 0], seed=seed, steps=8, cfg=1.0,
-            sampler_name="res_multistep", scheduler="simple", denoise=1.0,
+            "SamplerCustomAdvanced", noise=["noise", 0], guider=["guider", 0], sampler=["sampler", 0],
+            sigmas=["sigmas", 0], latent_image=["latent", 0],
         ),
         "decode": node("VAEDecode", samples=["sample", 0], vae=["vae", 0]),
         "save": node("SaveImage", images=["decode", 0], filename_prefix=f"{OUTPUT_SUBDIR}/photo"),
@@ -169,12 +205,19 @@ def to_int(value, label, low, high):
     return number
 
 
+def record(body, seed):
+    """생성 요청에서 프롬프트 기록에 남길 항목만 고른다."""
+    return {key: body[key] for key in HISTORY_KEYS if key in body} | {"seed": seed}
+
+
 class Studio:
     """생성 요청, 상태 조회, 갤러리를 담당한다."""
 
     def __init__(self, output_dir):
         """output_dir: 결과 파일이 저장되는 폴더."""
         self.output_dir = output_dir
+        self.chat = chat.Chat()
+        self.history = history.History()
 
     def media_path(self, name):
         """갤러리 파일명을 검증해 실제 경로를 돌려준다. 없으면 None."""
@@ -189,7 +232,8 @@ class Studio:
         if not isinstance(prompt, str) or not prompt.strip():
             raise UserError("프롬프트를 입력해 주세요.")
         prompt = prompt.strip()
-        daily = body.get("style", "daily") == "daily"
+        style = body.get("style", "daily")
+        image_style, video_style = choose(STYLES, style, "스타일")
         seed = body.get("seed")
         seed = random.randrange(MAX_SEED) if seed in (None, "") else to_int(seed, "시드", 0, MAX_SEED)
 
@@ -197,7 +241,7 @@ class Studio:
         if kind == "image":
             size = choose(IMAGE_SIZES, body.get("ratio"), "비율")
             count = to_int(body.get("count", 1), "장수", 1, 4)
-            text = f"{prompt}\n\n{DAILY_IMAGE}" if daily else prompt
+            text = f"{prompt}\n\n{image_style}".strip()
             jobs = [(seed + i, build_image_workflow(text, size, seed + i)) for i in range(count)]
         elif kind == "video":
             size = choose(VIDEO_SIZES, (body.get("quality"), body.get("orientation")), "화질/방향")
@@ -205,17 +249,49 @@ class Studio:
             source = body.get("source") or None
             if source and (not self.media_path(source) or not source.endswith(".png")):
                 raise UserError("시작 사진을 갤러리에서 찾을 수 없습니다.")
-            text = f"{prompt}\n\n{DAILY_VIDEO}" if daily else prompt
-            negative = f"{VIDEO_NEGATIVE}, {DAILY_NEGATIVE}" if daily else VIDEO_NEGATIVE
+            text = f"{prompt}\n\n{video_style}".strip()
+            negative = f"{VIDEO_NEGATIVE}, {DAILY_NEGATIVE}" if style == "daily" else VIDEO_NEGATIVE
             jobs = [(seed, build_video_workflow(text, negative, size, frames, seed, source))]
         else:
             raise UserError("생성 종류가 올바르지 않습니다.")
 
-        result = []
-        for job_seed, workflow in jobs:
-            response = comfy_request("/prompt", {"prompt": workflow, "client_id": "my-ai-studio"})
-            result.append({"id": response["prompt_id"], "seed": job_seed})
+        if not self.chat.lock.acquire(blocking=False):
+            raise UserError("답변을 만드는 중입니다. 끝난 뒤 다시 시도해 주세요.")
+        try:
+            self.chat.unload()
+            result = []
+            for job_seed, workflow in jobs:
+                response = comfy_request("/prompt", {"prompt": workflow, "client_id": "my-ai-studio"})
+                result.append({"id": response["prompt_id"], "seed": job_seed})
+        finally:
+            self.chat.lock.release()
+        self.history.add(record(body, jobs[0][0]))
         return {"jobs": result}
+
+    def begin_chat(self):
+        """대화 엔진을 쓸 권한을 얻고 그래픽 메모리를 비운다. 다른 작업 중이면 UserError를 낸다."""
+        if not self.chat.lock.acquire(blocking=False):
+            raise UserError("다른 답변을 만드는 중입니다. 끝난 뒤 다시 시도해 주세요.")
+        try:
+            jobs = comfy_request("/queue")
+            if jobs.get("queue_running") or jobs.get("queue_pending"):
+                raise UserError("사진이나 영상을 만드는 중입니다. 끝난 뒤 다시 시도해 주세요.")
+            if not self.chat.is_running():
+                self.free_vram()
+            self.chat.stopped = False
+        except BaseException:
+            self.chat.lock.release()
+            raise
+
+    @staticmethod
+    def free_vram():
+        """사진, 영상 모델을 그래픽 메모리에서 내리고 실제로 비워질 때까지 최대 10초 기다린다."""
+        comfy_request("/free", {"unload_models": True, "free_memory": True})
+        for _ in range(20):
+            device = (comfy_request("/system_stats").get("devices") or [{}])[0]
+            if device.get("type") == "cpu" or device.get("torch_vram_total", 0) < 2**30:
+                return
+            time.sleep(0.5)
 
     def status(self, job_id):
         """작업 상태(waiting/running/done/error/cancelled)를 돌려준다."""
@@ -265,13 +341,13 @@ class Studio:
 
     @staticmethod
     def health():
-        """AI 엔진 준비 여부와 GPU 이름을 돌려준다."""
+        """AI 엔진 준비 여부, GPU 이름, 대화 기능 설치 여부를 돌려준다."""
         try:
             stats = comfy_request("/system_stats", timeout=3)
         except UserError:
             return {"ready": False}
         devices = stats.get("devices") or [{}]
-        return {"ready": True, "device": devices[0].get("name", "")}
+        return {"ready": True, "device": devices[0].get("name", ""), "chat": chat.installed()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -292,6 +368,32 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
+
+    def send_chat(self, body):
+        """답변을 만들면서 한 줄에 JSON 하나씩 보낸다."""
+        if not chat.installed():
+            raise UserError("대화 모델이 없습니다. install.bat을 다시 실행해 주세요.")
+        try:
+            messages = chat.build_messages(body.get("messages"), body.get("mode", "chat"))
+        except chat.ChatError as error:
+            raise UserError(str(error)) from None
+        self.studio.begin_chat()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.studio.chat.answer(messages, self.send_line)
+            except chat.ChatError as error:
+                self.send_line({"error": str(error)})
+            self.send_line({"done": True})
+        finally:
+            self.studio.chat.lock.release()
+
+    def send_line(self, data):
+        """JSON 한 줄을 보낸다."""
+        self.wfile.write(json.dumps(data, ensure_ascii=False).encode("utf-8") + b"\n")
 
     def send_file(self, path, content_type):
         """파일을 보낸다. 영상 탐색을 위해 단일 Range 요청을 지원한다."""
@@ -350,6 +452,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(self.studio.health())
         elif url.path == "/api/gallery":
             self.send_json(self.studio.gallery())
+        elif url.path == "/api/prompts":
+            self.send_json(self.studio.history.recent())
         elif url.path == "/api/status":
             job_id = urllib.parse.parse_qs(url.query).get("id", [""])[0]
             if not job_id:
@@ -365,7 +469,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "없는 주소입니다."}, 404)
 
     def handle_post(self):
-        """생성과 취소 요청을 처리한다."""
+        """생성, 대화, 취소 요청을 처리한다."""
         # JSON만 허용하면 다른 사이트의 단순 폼 요청이 차단된다.
         if self.headers.get_content_type() != "application/json":
             raise UserError("JSON 요청만 허용합니다.")
@@ -380,6 +484,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(self.studio.generate(body))
         elif self.path == "/api/cancel":
             self.send_json(self.studio.cancel())
+        elif self.path == "/api/chat":
+            self.send_chat(body)
+        elif self.path == "/api/chat/stop":
+            self.send_json(self.studio.chat.stop())
+        elif self.path == "/api/prompts/delete":
+            self.send_json(self.studio.history.delete(body.get("id")))
+        elif self.path == "/api/prompts/clear":
+            self.send_json(self.studio.history.clear())
         else:
             self.send_json({"error": "없는 주소입니다."}, 404)
 
@@ -437,6 +549,8 @@ def main():
         print("\n종료합니다.")
     finally:
         server.server_close()
+        Handler.studio.chat.stop()
+        Handler.studio.chat.unload()
         if engine.poll() is None:
             engine.terminate()
 
